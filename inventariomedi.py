@@ -1,7 +1,7 @@
 import json
 import os
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta
 import pandas as pd
 from PIL import Image
 import requests
@@ -40,21 +40,49 @@ config = cargar_datos(
 )
 
 
-def enviar_alerta_whatsapp(producto_nombre, stock_actual, stock_minimo):
+def enviar_mensaje_whatsapp(mensaje):
+  """Envía un mensaje personalizado por WhatsApp usando CallMeBot."""
   phone = config.get("phone", "")
   apikey = config.get("apikey", "")
   if phone and apikey and apikey != "TU_API_KEY_CALLMEBOT":
-    mensaje = (
-        f"⚠️ *ALERTA DE STOCK - SUPER TIENDA ASHLY*\n\n"
-        f"El producto *{producto_nombre}* ha alcanzado su límite crítico.\n"
-        f"📉 Stock Actual: {stock_actual}\n"
-        f"🛑 Stock Mínimo Configurado: {stock_minimo}"
-    )
     url = f"https://api.callmebot.com/whatsapp.php?phone={phone}&text={urllib.parse.quote(mensaje)}&apikey={apikey}"
     try:
       requests.get(url, timeout=5)
     except Exception as e:
       print(f"Error enviando notificación por WhatsApp: {e}")
+
+
+def verificar_vencimientos():
+  """Revisa productos vencidos o por vencer en 3 días y manda alerta."""
+  hoy = datetime.now().date()
+  limite_alerta = hoy + timedelta(days=3)
+
+  for p in productos:
+    caducidad_str = p.get("caducidad", "")
+    if caducidad_str:
+      try:
+        fecha_cad = datetime.strptime(caducidad_str, "%Y-%m-%d").date()
+        if fecha_cad <= hoy:
+          msg = (
+              f"🚨 *PRODUCTO VENCIDO - SUPER TIENDA ASHLY*\n\n"
+              f"El producto *{p.get('nombre')}* VENCIÓ el {caducidad_str}.\n"
+              f"📦 Stock actual: {p.get('stock')}"
+          )
+          enviar_mensaje_whatsapp(msg)
+        elif hoy < fecha_cad <= limite_alerta:
+          msg = (
+              f"⏳ *PRÓXIMO A VENCER - SUPER TIENDA ASHLY*\n\n"
+              f"El producto *{p.get('nombre')}* vencerá pronto"
+              f" ({caducidad_str}).\n"
+              f"📦 Stock actual: {p.get('stock')}"
+          )
+          enviar_mensaje_whatsapp(msg)
+      except ValueError:
+        pass
+
+
+# Verificar vencimientos al cargar la app
+verificar_vencimientos()
 
 
 # ==================== MENÚ PRINCIPAL ====================
@@ -65,7 +93,7 @@ opcion = st.sidebar.radio(
     [
         "Punto de Venta 🛒",
         "Nuevo Producto ✨",
-        "Inventario 📊",
+        "Inventario / Editar 📊",
         "Historial de Tickets 📄",
         "Estadísticas y Más Vendidos 📈",
         "Configuración ⚙️",
@@ -79,10 +107,7 @@ if opcion == "Nuevo Producto ✨":
   with st.expander("📷 Usar Cámara del Celular"):
     foto = st.camera_input("Toma una foto al producto o empaque")
     if foto:
-      st.info(
-          "Foto capturada con éxito. Puedes ingresar la información del"
-          " producto a continuación."
-      )
+      st.info("Foto capturada con éxito.")
 
   codigo = st.text_input("Código de Producto / Código de Barras")
   nombre = st.text_input("Nombre del Producto")
@@ -105,7 +130,7 @@ if opcion == "Nuevo Producto ✨":
             "nombre": nombre,
             "descripcion": descripcion,
             "caducidad": str(caducidad),
-            "precio": precio,
+            "precio": float(precio),
             "stock": int(stock),
             "stock_minimo": int(stock_minimo),
         }
@@ -163,11 +188,13 @@ elif opcion == "Punto de Venta 🛒":
 
           stock_minimo_val = producto_sel.get("stock_minimo", 0)
           if producto_sel["stock"] <= stock_minimo_val:
-            enviar_alerta_whatsapp(
-                producto_sel.get("nombre", "Producto"),
-                producto_sel["stock"],
-                stock_minimo_val,
+            msg = (
+                f"⚠️ *ALERTA DE STOCK MINIMO - SUPER TIENDA ASHLY*\n\n"
+                f"El producto *{producto_sel.get('nombre')}* alcanzó el límite"
+                f" crítico.\n📉 Stock Actual: {producto_sel['stock']}\n🛑 Stock"
+                f" Mínimo: {stock_minimo_val}"
             )
+            enviar_mensaje_whatsapp(msg)
 
           cambio = pago - total
           num_fac = f"FAC-{len(ventas) + 1:05d}"
@@ -183,25 +210,122 @@ elif opcion == "Punto de Venta 🛒":
           guardar_datos(ARCHIVO_VENTAS, ventas)
           st.success(f"¡Venta completada! Cambio a entregar: ${cambio:.2f}")
 
-# ----------------- 3. INVENTARIO -----------------
-elif opcion == "Inventario 📊":
-  st.subheader("📦 Estado del Inventario")
+# ----------------- 3. INVENTARIO, BUSCADOR, EDICIÓN Y ELIMINACIÓN -----------------
+elif opcion == "Inventario / Editar 📊":
+  st.subheader("📦 Inventario de Productos")
+
   if productos:
-    st.dataframe(pd.DataFrame(productos), use_container_width=True)
+    # --- Buscador de Productos ---
+    busqueda = st.text_input(
+        "🔍 Buscar producto por nombre o código:", value=""
+    )
+
+    df_productos = pd.DataFrame(productos)
+    columnas = [
+        "codigo",
+        "nombre",
+        "stock",
+        "precio",
+        "stock_minimo",
+        "caducidad",
+        "descripcion",
+    ]
+    df_productos = df_productos.reindex(
+        columns=[c for c in columnas if c in df_productos.columns]
+    )
+
+    # Filtrar datos si hay texto en la búsqueda
+    if busqueda.strip():
+      busqueda_clean = busqueda.strip().lower()
+      df_mostrar = df_productos[
+          df_productos["nombre"].astype(str).str.lower().str.contains(busqueda_clean)
+          | df_productos["codigo"].astype(str).str.lower().str.contains(busqueda_clean)
+      ]
+    else:
+      df_mostrar = df_productos
+
+    st.caption(
+        "💡 Haz doble clic en las celdas para editar precios, stock, límite o"
+        " fechas de caducidad."
+    )
+
+    df_editado = st.data_editor(
+        df_mostrar, use_container_width=True, key="editor_inv"
+    )
+
+    if st.button(
+        "💾 Guardar Cambios Editados", type="primary", use_container_width=True
+    ):
+      # Actualizar los datos globales respetando las ediciones
+      dict_editado = df_editado.to_dict(orient="records")
+      if busqueda.strip():
+        # Si se filtró, actualizar únicamente las filas modificadas
+        mapa_editados = {p["codigo"]: p for p in dict_editado}
+        for i, p in enumerate(productos):
+          if p["codigo"] in mapa_editados:
+            productos[i] = mapa_editados[p["codigo"]]
+      else:
+        productos = dict_editado
+
+      guardar_datos(ARCHIVO_PRODUCTOS, productos)
+      st.success("¡Inventario actualizado con éxito!")
+      st.rerun()
+
+    st.divider()
+
+    # Sección de eliminación de producto
+    with st.expander("🗑️ Eliminar Un Producto"):
+      opciones_borrar = [
+          f"{p.get('codigo')} - {p.get('nombre')}" for p in productos
+      ]
+      prod_a_borrar = st.selectbox(
+          "Selecciona el producto a eliminar:", opciones_borrar
+      )
+      if st.button("❌ Eliminar Producto Seleccionado"):
+        cod_del = prod_a_borrar.split(" - ")[0]
+        productos = [p for p in productos if p.get("codigo") != cod_del]
+        guardar_datos(ARCHIVO_PRODUCTOS, productos)
+        st.success("¡Producto eliminado exitosamente!")
+        st.rerun()
   else:
     st.info("No hay productos registrados.")
 
-# ----------------- 4. HISTORIAL DE TICKETS -----------------
+# ----------------- 4. HISTORIAL DE TICKETS Y LIMPIEZA -----------------
 elif opcion == "Historial de Tickets 📄":
   st.subheader("📄 Historial de Ventas")
+
   if not ventas:
     st.info("No hay registros de ventas aún.")
   else:
     for v in reversed(ventas):
       st.write(
-          f"Ticket **{v.get('factura')}** - {v.get('nombre')} ("
-          f" Cant: {v.get('cantidad')} | Total: ${v.get('total', 0):.2f})"
+          f"Ticket **{v.get('factura')}** - {v.get('nombre')} (Cant:"
+          f" {v.get('cantidad')} | Total: ${v.get('total', 0):.2f} | Fecha:"
+          f" {v.get('fecha')})"
       )
+
+    st.divider()
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+      with st.expander("🗑️ Borrar un Ticket"):
+        lista_tickets = [v.get("factura") for v in ventas]
+        ticket_sel = st.selectbox("Selecciona Ticket:", lista_tickets)
+        if st.button("Borrar este Ticket"):
+          ventas = [v for v in ventas if v.get("factura") != ticket_sel]
+          guardar_datos(ARCHIVO_VENTAS, ventas)
+          st.success("Ticket eliminado.")
+          st.rerun()
+
+    with col2:
+      with st.expander("⚠️ Limpiar Todo el Historial"):
+        st.warning("Esta acción borrará TODOS los tickets de venta.")
+        if st.button("🔥 Borrar Todo el Historial"):
+          ventas = []
+          guardar_datos(ARCHIVO_VENTAS, ventas)
+          st.success("Historial de ventas limpiado.")
+          st.rerun()
 
 # ----------------- 5. ESTADÍSTICAS -----------------
 elif opcion == "Estadísticas y Más Vendidos 📈":
@@ -217,8 +341,7 @@ elif opcion == "Configuración ⚙️":
   st.subheader("⚙️ Configuración de Alertas por WhatsApp")
 
   num_tel = st.text_input(
-      "Número de Teléfono (con código de país, ej: +50312345678)",
-      value=config.get("phone", ""),
+      "Número de Teléfono (ej: +50312345678)", value=config.get("phone", "")
   )
   api_key_input = st.text_input(
       "API Key de CallMeBot", value=config.get("apikey", "")
@@ -228,4 +351,4 @@ elif opcion == "Configuración ⚙️":
     config["phone"] = num_tel.strip()
     config["apikey"] = api_key_input.strip()
     guardar_datos(ARCHIVO_CONFIG, config)
-    st.success("¡Configuración de WhatsApp guardada con éxito!")
+    st.success("¡Configuración guardada exitosamente!")
